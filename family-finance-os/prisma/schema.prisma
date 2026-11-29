@@ -1,0 +1,791 @@
+// Family Finance OS — Prisma schema
+// כל הסכומים נשמרים כמספרים שלמים ביחידות מטבע קטנות (אגורות) — amountMinor.
+// סימן: שלילי = כסף יוצא, חיובי = כסף נכנס (מנקודת מבט משק הבית).
+// תאריכים פיננסיים נשמרים כ-DATE (ללא שעה) לפי אזור הזמן Asia/Jerusalem.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum InstitutionType {
+  BANK
+  CARD_ISSUER
+  OTHER
+}
+
+enum SourceType {
+  MOCK
+  CSV
+  MANUAL
+  OPEN_BANKING
+}
+
+enum ConnectionStatus {
+  NOT_CONNECTED
+  DEMO
+  ACTIVE
+  CONSENT_EXPIRED
+  ERROR
+  DISCONNECTED
+}
+
+enum AccountType {
+  CHECKING
+  SAVINGS
+  LOAN
+  INVESTMENT
+}
+
+enum AccountOwnership {
+  PERSONAL
+  JOINT
+  BUSINESS
+}
+
+enum CardType {
+  CREDIT
+  DEBIT
+  CHARGE
+}
+
+enum CategoryKind {
+  EXPENSE
+  INCOME
+  TRANSFER
+  SAVINGS
+}
+
+enum NecessityLevel {
+  essential
+  discretionary
+  waste
+  unreviewed
+}
+
+enum TransactionType {
+  EXPENSE
+  INCOME
+  REFUND
+  INTERNAL_TRANSFER
+  CARD_SETTLEMENT
+  LOAN_PAYMENT
+  SAVINGS_DEPOSIT
+  INVESTMENT
+  INTEREST
+  FEE
+  ADJUSTMENT
+}
+
+enum TransactionStatus {
+  PENDING
+  POSTED
+  CANCELLED
+}
+
+enum ClassificationSource {
+  MANUAL
+  USER_RULE
+  MERCHANT
+  SYSTEM_RULE
+  AI
+  NONE
+}
+
+enum RuleMatchField {
+  MERCHANT
+  DESCRIPTION
+}
+
+enum RuleMatchType {
+  EQUALS
+  CONTAINS
+  STARTS_WITH
+}
+
+enum BudgetPeriodType {
+  MONTHLY
+  YEARLY
+  ONE_TIME
+}
+
+enum Frequency {
+  WEEKLY
+  MONTHLY
+  BIMONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum RecurringStatus {
+  DETECTED
+  CONFIRMED
+  DISMISSED
+}
+
+enum LoanType {
+  MORTGAGE
+  LOAN
+}
+
+enum ForecastKind {
+  CONFIRMED
+  KNOWN_COMMITMENT
+  ESTIMATE
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum SyncStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+}
+
+enum MatchType {
+  CARD_SETTLEMENT
+  INTERNAL_TRANSFER
+  REFUND
+  PENDING_TO_POSTED
+  DUPLICATE
+}
+
+enum MatchStatus {
+  SUGGESTED
+  AUTO_CONFIRMED
+  CONFIRMED
+  REJECTED
+}
+
+enum InstallmentBudgetPolicy {
+  FULL_AT_PURCHASE
+  PER_INSTALLMENT
+}
+
+enum RefundBudgetPolicy {
+  OFFSET_ORIGINAL_PERIOD
+  OFFSET_REFUND_PERIOD
+}
+
+model Household {
+  id                      String                  @id @default(cuid())
+  name                    String
+  currency                String                  @default("ILS")
+  timezone                String                  @default("Asia/Jerusalem")
+  isDemo                  Boolean                 @default(false)
+  installmentPolicy       InstallmentBudgetPolicy @default(FULL_AT_PURCHASE)
+  refundPolicy            RefundBudgetPolicy      @default(OFFSET_ORIGINAL_PERIOD)
+  lowBalanceThresholdMinor Int                    @default(0)
+  aiConsent               Boolean                 @default(false)
+  aiConsentAt             DateTime?
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+
+  members        HouseholdMember[]
+  connections    FinancialConnection[]
+  accounts       FinancialAccount[]
+  cards          PaymentCard[]
+  transactions   Transaction[]
+  merchants      Merchant[]
+  categories     Category[]
+  rules          ClassificationRule[]
+  budgets        MonthlyBudget[]
+  recurring      RecurringPayment[]
+  loans          Loan[]
+  savingsGoals   SavingsGoal[]
+  forecastEntries ForecastEntry[]
+  alerts         Alert[]
+  syncJobs       SyncJob[]
+  importBatches  ImportBatch[]
+  matches        TransactionMatch[]
+  auditLogs      AuditLog[]
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  displayName  String
+  mfaEnabled   Boolean   @default(false)
+  mfaSecretEnc String?   // מוצפן AES-256-GCM
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  memberships HouseholdMember[]
+  sessions    Session[]
+}
+
+model Session {
+  id          String   @id @default(cuid())
+  userId      String
+  tokenHash   String   @unique // SHA-256 של הטוקן; הטוקן עצמו רק בעוגייה httpOnly
+  householdId String?
+  mfaPending  Boolean  @default(false)
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  userAgent   String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  email     String
+  ip        String
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+}
+
+model HouseholdMember {
+  id          String     @id @default(cuid())
+  householdId String
+  userId      String?
+  displayName String
+  role        MemberRole @default(MEMBER)
+  createdAt   DateTime   @default(now())
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  ownedAccounts FinancialAccount[]
+  heldCards     PaymentCard[]
+  transactions  Transaction[]
+  splits        TransactionSplit[]
+  budgets       MonthlyBudget[]
+  savingsGoals  SavingsGoal[]
+
+  @@unique([householdId, userId])
+  @@index([householdId])
+}
+
+model FinancialInstitution {
+  id                 String          @id @default(cuid())
+  code               String          @unique
+  nameHe             String
+  type               InstitutionType
+  isDemo             Boolean         @default(false)
+  // מילות מפתח לזיהוי חיוב כרטיס בדף הבנק (למשל שם חברת האשראי)
+  settlementKeywords String[]        @default([])
+
+  connections FinancialConnection[]
+  accounts    FinancialAccount[]
+  cards       PaymentCard[]
+}
+
+model FinancialConnection {
+  id               String           @id @default(cuid())
+  householdId      String
+  institutionId    String
+  providerType     SourceType
+  status           ConnectionStatus @default(NOT_CONNECTED)
+  displayName      String
+  // מזהה/טוקן הסכמה מהספק — מוצפן. לעולם לא סיסמת בנק.
+  consentRefEnc    String?
+  consentExpiresAt DateTime?
+  lastSyncAt       DateTime?
+  lastSuccessAt    DateTime?
+  lastError        String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  household   Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  institution FinancialInstitution @relation(fields: [institutionId], references: [id])
+  accounts    FinancialAccount[]
+  cards       PaymentCard[]
+  syncJobs    SyncJob[]
+
+  @@index([householdId])
+}
+
+model FinancialAccount {
+  id            String           @id @default(cuid())
+  householdId   String
+  connectionId  String?
+  institutionId String
+  externalId    String?
+  name          String
+  accountType   AccountType      @default(CHECKING)
+  ownership     AccountOwnership @default(JOINT)
+  ownerMemberId String?
+  last4         String?
+  currency      String           @default("ILS")
+  balanceMinor  Int?             // null = יתרה לא ידועה
+  balanceAsOf   DateTime?
+  balanceSource SourceType?
+  isActive      Boolean          @default(true)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  household   Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  connection  FinancialConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+  institution FinancialInstitution @relation(fields: [institutionId], references: [id])
+  owner       HouseholdMember?     @relation(fields: [ownerMemberId], references: [id], onDelete: SetNull)
+
+  transactions    Transaction[]
+  settlementCards PaymentCard[]        @relation("SettlementAccount")
+  loans           Loan[]
+  savingsGoals    SavingsGoal[]
+  forecastEntries ForecastEntry[]
+  importBatches   ImportBatch[]
+
+  @@unique([connectionId, externalId])
+  @@index([householdId])
+}
+
+model PaymentCard {
+  id                  String    @id @default(cuid())
+  householdId         String
+  connectionId        String?
+  institutionId       String
+  externalId          String?
+  name                String
+  last4               String?
+  cardType            CardType  @default(CREDIT)
+  network             String?
+  settlementAccountId String?
+  billingDay          Int?      // יום החיוב בחודש
+  holderMemberId      String?
+  isActive            Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  household         Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  connection        FinancialConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+  institution       FinancialInstitution @relation(fields: [institutionId], references: [id])
+  settlementAccount FinancialAccount?    @relation("SettlementAccount", fields: [settlementAccountId], references: [id], onDelete: SetNull)
+  holder            HouseholdMember?     @relation(fields: [holderMemberId], references: [id], onDelete: SetNull)
+
+  transactions  Transaction[]
+  matches       TransactionMatch[]
+  importBatches ImportBatch[]
+
+  @@unique([connectionId, externalId])
+  @@index([householdId])
+}
+
+model Merchant {
+  id                String    @id @default(cuid())
+  householdId       String
+  name              String
+  normalizedName    String
+  defaultCategoryId String?
+  defaultNecessity  NecessityLevel?
+  // נלמד מתיקונים ידניים: כמה פעמים אושר הסיווג
+  confirmations     Int       @default(0)
+  createdAt         DateTime  @default(now())
+
+  household       Household       @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  defaultCategory Category?       @relation(fields: [defaultCategoryId], references: [id], onDelete: SetNull)
+  transactions    Transaction[]
+  recurring       RecurringPayment[]
+
+  @@unique([householdId, normalizedName])
+}
+
+model Category {
+  id               String         @id @default(cuid())
+  householdId      String
+  name             String
+  icon             String         @default("circle")
+  color            String         @default("#64748b")
+  kind             CategoryKind   @default(EXPENSE)
+  parentId         String?
+  systemKey        String?        // מפתח קטגוריה מערכתית (למנוע הסיווג)
+  defaultNecessity NecessityLevel @default(unreviewed)
+  sortOrder        Int            @default(0)
+  isArchived       Boolean        @default(false)
+
+  household   Household          @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  parent      Category?          @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[]         @relation("CategoryTree")
+  transactions Transaction[]
+  splits      TransactionSplit[]
+  merchants   Merchant[]
+  rules       ClassificationRule[]
+  allocations BudgetAllocation[]
+  recurring   RecurringPayment[]
+
+  @@unique([householdId, name])
+  @@unique([householdId, systemKey])
+}
+
+model Transaction {
+  id                       String               @id @default(cuid())
+  householdId              String
+  accountId                String?
+  cardId                   String?
+  externalId               String?
+  // מפתח ייחודי למניעת כפילויות בסנכרון: <source>:<connection/batch scope>:<externalId|hash>
+  dedupeKey                String
+  // מפתחות קודמים של אותה עסקה (למשל עסקה ממתינה שהפכה לסופית עם מזהה חדש)
+  aliasKeys                String[]             @default([])
+  sourceType               SourceType
+  syncJobId                String?
+  importBatchId            String?
+  transactionDate          DateTime             @db.Date
+  postingDate              DateTime?            @db.Date
+  billingDate              DateTime?            @db.Date
+  amountMinor              Int                  // בש"ח (אגורות), כפי שחויב/יחויב
+  currency                 String               @default("ILS")
+  originalAmountMinor      Int?                 // סכום במטבע המקורי (עסקה במט"ח)
+  originalCurrency         String?
+  exchangeRate             String?              // Decimal כמחרוזת
+  originalDescription      String
+  normalizedMerchant       String?
+  merchantId               String?
+  categoryId               String?
+  necessityLevel           NecessityLevel       @default(unreviewed)
+  classificationConfidence Int                  @default(0) // 0..100
+  classificationSource     ClassificationSource @default(NONE)
+  categoryLocked           Boolean              @default(false) // תיקון ידני — גובר על כל מנוע
+  transactionType          TransactionType      @default(EXPENSE)
+  transactionStatus        TransactionStatus    @default(POSTED)
+  parentTransactionId      String?
+  refundOfId               String?
+  isInternalTransfer       Boolean              @default(false)
+  isBudgetRelevant         Boolean              @default(true)
+  memberId                 String?
+  installmentPlanId        String?
+  installmentNumber        Int?
+  installmentCount         Int?
+  installmentTotalMinor    Int?
+  notes                    String?
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  household  Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account    FinancialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  card       PaymentCard?      @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  merchant   Merchant?         @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+  category   Category?         @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  member     HouseholdMember?  @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  parent     Transaction?      @relation("TxParent", fields: [parentTransactionId], references: [id], onDelete: SetNull)
+  children   Transaction[]     @relation("TxParent")
+  refundOf   Transaction?      @relation("TxRefund", fields: [refundOfId], references: [id], onDelete: SetNull)
+  refunds    Transaction[]     @relation("TxRefund")
+  importBatch ImportBatch?     @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+  syncJob    SyncJob?          @relation(fields: [syncJobId], references: [id], onDelete: SetNull)
+
+  splits             TransactionSplit[]
+  primaryMatches     TransactionMatch[] @relation("MatchPrimary")
+  counterpartMatches TransactionMatch[] @relation("MatchCounterpart")
+  loanPayment        LoanPayment?
+
+  @@unique([householdId, dedupeKey])
+  @@index([householdId, transactionDate])
+  @@index([householdId, billingDate])
+  @@index([householdId, categoryId])
+  @@index([cardId, billingDate])
+}
+
+model TransactionSplit {
+  id             String         @id @default(cuid())
+  transactionId  String
+  amountMinor    Int
+  categoryId     String?
+  necessityLevel NecessityLevel @default(unreviewed)
+  memberId       String?
+  note           String?
+
+  transaction Transaction      @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  category    Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  member      HouseholdMember? @relation(fields: [memberId], references: [id], onDelete: SetNull)
+
+  @@index([transactionId])
+}
+
+model ClassificationRule {
+  id               String          @id @default(cuid())
+  householdId      String
+  name             String
+  priority         Int             @default(100) // נמוך = קודם
+  matchField       RuleMatchField  @default(MERCHANT)
+  matchType        RuleMatchType   @default(CONTAINS)
+  pattern          String
+  amountMinMinor   Int?
+  amountMaxMinor   Int?
+  accountId        String?
+  cardId           String?
+  setCategoryId    String?
+  setNecessity     NecessityLevel?
+  // כלל שמסמן waste חייב אישור מפורש של משתמש
+  approvedByUserId String?
+  approvedAt       DateTime?
+  isActive         Boolean         @default(true)
+  createdAt        DateTime        @default(now())
+
+  household   Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  setCategory Category? @relation(fields: [setCategoryId], references: [id], onDelete: SetNull)
+
+  @@index([householdId, isActive])
+}
+
+model MonthlyBudget {
+  id             String           @id @default(cuid())
+  householdId    String
+  name           String
+  periodType     BudgetPeriodType @default(MONTHLY)
+  year           Int
+  month          Int?             // 1..12 לתקציב חודשי
+  startDate      DateTime         @db.Date
+  endDate        DateTime         @db.Date
+  memberId       String?
+  minSavingsMinor Int?
+  createdAt      DateTime         @default(now())
+
+  household   Household          @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  member      HouseholdMember?   @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  allocations BudgetAllocation[]
+
+  @@index([householdId, startDate])
+}
+
+model BudgetAllocation {
+  id            String  @id @default(cuid())
+  budgetId      String
+  categoryId    String
+  plannedMinor  Int
+  rollover      Boolean @default(false) // העברת יתרה לחודש הבא
+  rolledInMinor Int     @default(0)     // יתרה שהועברה מהתקופה הקודמת
+
+  budget   MonthlyBudget @relation(fields: [budgetId], references: [id], onDelete: Cascade)
+  category Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([budgetId, categoryId])
+}
+
+model RecurringPayment {
+  id                  String          @id @default(cuid())
+  householdId         String
+  merchantId          String?
+  merchantName        String
+  normalizedMerchant  String
+  categoryId          String?
+  accountId           String?
+  cardId              String?
+  frequency           Frequency
+  direction           Int             @default(-1) // -1 הוצאה, 1 הכנסה
+  expectedAmountMinor Int             // ערך מוחלט
+  lastAmountMinor     Int
+  previousAmountMinor Int?
+  firstChargeDate     DateTime        @db.Date
+  lastChargeDate      DateTime        @db.Date
+  nextExpectedDate    DateTime        @db.Date
+  occurrences         Int
+  confidence          Int             // 0..100
+  status              RecurringStatus @default(DETECTED)
+  isActive            Boolean         @default(true)
+  detectedAt          DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  merchant  Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+  category  Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@unique([householdId, normalizedMerchant, direction])
+}
+
+model Loan {
+  id                  String    @id @default(cuid())
+  householdId         String
+  name                String
+  lender              String
+  loanType            LoanType  @default(LOAN)
+  principalMinor      Int
+  outstandingMinor    Int
+  annualRate          String?   // Decimal כמחרוזת, למשל "4.25"
+  monthlyPaymentMinor Int
+  paymentDay          Int
+  startDate           DateTime  @db.Date
+  endDate             DateTime? @db.Date
+  accountId           String?
+  createdAt           DateTime  @default(now())
+
+  household Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account   FinancialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  payments  LoanPayment[]
+}
+
+model LoanPayment {
+  id             String       @id @default(cuid())
+  loanId         String
+  transactionId  String?      @unique
+  dueDate        DateTime     @db.Date
+  amountMinor    Int
+  principalMinor Int?
+  interestMinor  Int?
+  isPaid         Boolean      @default(false)
+
+  loan        Loan         @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([loanId, dueDate])
+}
+
+model SavingsGoal {
+  id           String    @id @default(cuid())
+  householdId  String
+  name         String
+  targetMinor  Int
+  currentMinor Int       @default(0)
+  targetDate   DateTime? @db.Date
+  memberId     String?
+  accountId    String?
+  createdAt    DateTime  @default(now())
+
+  household Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  member    HouseholdMember?  @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  account   FinancialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+}
+
+// תנועות עתידיות שהוזנו ידנית (הכנסה צפויה, הוצאה מתוכננת). המנוע מוסיף תחזיות מחושבות בזמן ריצה.
+model ForecastEntry {
+  id          String       @id @default(cuid())
+  householdId String
+  accountId   String?
+  date        DateTime     @db.Date
+  amountMinor Int
+  description String
+  kind        ForecastKind @default(KNOWN_COMMITMENT)
+  frequency   Frequency?   // null = חד-פעמי
+  endDate     DateTime?    @db.Date
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+
+  household Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account   FinancialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@index([householdId, date])
+}
+
+model Alert {
+  id          String        @id @default(cuid())
+  householdId String
+  type        String
+  severity    AlertSeverity @default(INFO)
+  title       String
+  body        String
+  entityType  String?
+  entityId    String?
+  dedupeKey   String
+  isRead      Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, dedupeKey])
+  @@index([householdId, isRead])
+}
+
+model SyncJob {
+  id             String     @id @default(cuid())
+  householdId    String
+  connectionId   String
+  idempotencyKey String     @unique
+  status         SyncStatus @default(QUEUED)
+  attempts       Int        @default(0)
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  itemsFetched   Int        @default(0)
+  itemsCreated   Int        @default(0)
+  itemsUpdated   Int        @default(0)
+  error          String?
+  log            Json       @default("[]")
+  createdAt      DateTime   @default(now())
+
+  household    Household           @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  connection   FinancialConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@index([householdId, createdAt])
+}
+
+model ImportBatch {
+  id             String   @id @default(cuid())
+  householdId    String
+  fileName       String
+  fileHash       String
+  accountId      String?
+  cardId         String?
+  rowCount       Int      @default(0)
+  createdCount   Int      @default(0)
+  duplicateCount Int      @default(0)
+  errorCount     Int      @default(0)
+  errors         Json     @default("[]")
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  household    Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account      FinancialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  card         PaymentCard?      @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  transactions Transaction[]
+
+  @@index([householdId])
+}
+
+model TransactionMatch {
+  id                      String      @id @default(cuid())
+  householdId             String
+  type                    MatchType
+  status                  MatchStatus @default(SUGGESTED)
+  // לחיוב כרטיס: התנועה בבנק. להעברה: הצד היוצא. להחזר: הזיכוי.
+  primaryTransactionId    String
+  counterpartTransactionId String?
+  cardId                  String?
+  billingDate             DateTime?   @db.Date
+  expectedTotalMinor      Int?        // סכום עסקאות הכרטיס במחזור
+  differenceMinor         Int?
+  score                   Int
+  reasons                 Json        @default("[]")
+  decidedById             String?
+  decidedAt               DateTime?
+  createdAt               DateTime    @default(now())
+
+  household   Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  primary     Transaction  @relation("MatchPrimary", fields: [primaryTransactionId], references: [id], onDelete: Cascade)
+  counterpart Transaction? @relation("MatchCounterpart", fields: [counterpartTransactionId], references: [id], onDelete: Cascade)
+  card        PaymentCard? @relation(fields: [cardId], references: [id], onDelete: SetNull)
+
+  @@unique([type, primaryTransactionId])
+  @@index([householdId, status])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  householdId String
+  userId      String?
+  action      String
+  entityType  String
+  entityId    String
+  before      Json?
+  after       Json?
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@index([householdId, entityType, entityId])
+  @@index([householdId, createdAt])
+}
